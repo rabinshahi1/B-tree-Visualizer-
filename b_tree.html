@@ -1,0 +1,577 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Interactive B-Tree Visualizer</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script src="https://d3js.org/d3.v7.min.js"></script>
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+    <style>
+        body {
+            font-family: 'Inter', sans-serif;
+            overflow: hidden;
+        }
+        .node {
+            cursor: pointer;
+            stroke-width: 2px;
+            transition: all 0.3s ease;
+        }
+        .key-box {
+            stroke: #6b7280;
+            stroke-width: 1.5px;
+            fill: white;
+            transition: fill 0.3s ease;
+        }
+        .node-text {
+            /* Adjusted font size for smaller nodes */
+            font-size: 12px;
+            font-weight: 600;
+            pointer-events: none;
+        }
+        .link {
+            stroke: #9ca3af;
+            stroke-width: 2px;
+            fill: none;
+        }
+        /* Animation styles */
+        .highlight-search { fill: #60a5fa; } /* blue-400 */
+        .highlight-found { fill: #4ade80; } /* green-400 */
+        .highlight-full { fill: #f87171; } /* red-400 */
+        .highlight-rebalance { fill: #facc15; } /* yellow-400 */
+        .highlight-key-found { fill: #ef4444; } /* red-500 */
+    </style>
+</head>
+<body class="bg-slate-50 text-slate-800 flex flex-col h-screen">
+
+    <!-- Header -->
+    <header class="bg-white shadow-md p-4 z-20">
+        <h1 class="text-2xl font-bold text-center text-slate-700">Interactive B-Tree Visualizer</h1>
+    </header>
+
+    <!-- Controls Panel -->
+    <aside class="bg-white p-3 shadow-lg z-10">
+        <div class="container mx-auto flex flex-row flex-wrap items-center justify-center gap-x-6 gap-y-3">
+            <!-- Order Control -->
+            <div class="flex items-center space-x-2">
+                <label for="b-order" class="font-medium text-sm">Order (m):</label>
+                <input type="number" id="b-order" value="3" min="3" class="w-20 p-2 border border-slate-300 rounded-md focus:ring-2 focus:ring-blue-500 focus:border-blue-500">
+                <button id="create-btn" class="bg-blue-500 text-white font-semibold py-2 px-3 rounded-md hover:bg-blue-600 transition-colors">Create</button>
+            </div>
+
+            <!-- Divider -->
+            <div class="h-8 w-px bg-slate-200 hidden md:block"></div>
+            
+            <!-- Value Operations -->
+            <div class="flex items-center space-x-2">
+                 <label for="value-input" class="font-medium text-sm">Value:</label>
+                 <input type="number" id="value-input" placeholder="e.g., 42" class="w-24 p-2 border border-slate-300 rounded-md focus:ring-2 focus:ring-blue-500 focus:border-blue-500">
+                 <button id="insert-btn" class="bg-green-500 text-white font-semibold py-2 px-3 rounded-md hover:bg-green-600 transition-colors disabled:bg-slate-300">Insert</button>
+                 <button id="delete-btn" class="bg-red-500 text-white font-semibold py-2 px-3 rounded-md hover:bg-red-600 transition-colors disabled:bg-slate-300">Delete</button>
+                 <button id="find-btn" class="bg-yellow-500 text-white font-semibold py-2 px-3 rounded-md hover:bg-yellow-600 transition-colors disabled:bg-slate-300">Find</button>
+            </div>
+
+            <!-- Divider -->
+            <div class="h-8 w-px bg-slate-200 hidden md:block"></div>
+
+            <!-- Playback Controls -->
+            <div class="flex items-center space-x-3">
+                <button id="play-pause-btn" class="bg-blue-500 text-white font-semibold py-2 px-3 rounded-md hover:bg-blue-600 transition-colors w-20">Pause</button>
+                <div class="flex items-center space-x-2">
+                    <label for="speed-slider" class="font-medium text-sm">Speed</label>
+                    <input type="range" id="speed-slider" min="0" max="100" value="50" class="w-24 h-2 bg-slate-200 rounded-lg appearance-none cursor-pointer">
+                </div>
+            </div>
+        </div>
+    </aside>
+
+    <!-- Visualization Area -->
+    <main class="flex-1 bg-slate-200 relative">
+        <svg id="b-tree-svg" class="w-full h-full"></svg>
+    </main>
+
+    <script>
+        // --- B-TREE LOGIC & VISUALIZATION STATE ---
+        let bTree;
+        
+        // --- PLAYBACK STATE ---
+        let isPaused = false;
+        let animationSpeed = 500; // Default speed
+        let resolveStep = null; // Function to resolve the pause promise
+        
+        class BTreeNode {
+            constructor(t, leaf) {
+                this.t = t;
+                this.leaf = leaf;
+                this.keys = [];
+                this.children = [];
+                this.parent = null;
+                this.id = `node-${Math.random().toString(36).substr(2, 9)}`;
+            }
+        }
+
+        class BTree {
+            constructor(order) {
+                this.m = order;
+                this.t = Math.ceil(order / 2);
+                this.root = null;
+            }
+
+            async search(key) {
+                if (!this.root) return null;
+                const result = await this._searchRecursive(this.root, key);
+                await sleep(animationSpeed * 2);
+                clearHighlights();
+                return result;
+            }
+
+            async _searchRecursive(node, key) {
+                await highlightNode(node.id, 'highlight-search');
+                let i = 0;
+                while (i < node.keys.length && key > node.keys[i]) {
+                    i++;
+                }
+
+                if (i < node.keys.length && node.keys[i] === key) {
+                    await highlightNode(node.id, 'highlight-found');
+                    d3.select(`#${node.id}`).selectAll('rect.key-box')
+                        .filter((d, index) => index === i)
+                        .classed('highlight-key-found', true);
+                    return { node, index: i };
+                }
+
+                if (node.leaf) {
+                    await highlightNode(node.id, 'highlight-full', true);
+                    return null;
+                }
+                
+                return this._searchRecursive(node.children[i], key);
+            }
+
+            async insert(key) {
+                if (this.root == null) {
+                    this.root = new BTreeNode(this.t, true);
+                    this.root.keys[0] = key;
+                    await this.draw();
+                    return;
+                }
+
+                let curr = this.root;
+                while (!curr.leaf) {
+                    await highlightNode(curr.id, 'highlight-search');
+                    let i = 0;
+                    while (i < curr.keys.length && key > curr.keys[i]) {
+                        i++;
+                    }
+                    curr = curr.children[i];
+                }
+                
+                await highlightNode(curr.id, 'highlight-search');
+
+                let i = curr.keys.length - 1;
+                while (i >= 0 && curr.keys[i] > key) {
+                    curr.keys[i + 1] = curr.keys[i];
+                    i--;
+                }
+                curr.keys[i + 1] = key;
+                await this.draw();
+
+                await this.fixupOverflow(curr);
+                await this.draw();
+            }
+
+            async fixupOverflow(node) {
+                let curr = node;
+                while (curr.keys.length >= this.m) {
+                    await highlightNode(curr.id, 'highlight-full');
+                    
+                    const medianIndex = Math.floor((this.m - 1) / 2);
+                    const medianKey = curr.keys[medianIndex];
+
+                    let parent = curr.parent;
+
+                    if (parent === null) {
+                        parent = new BTreeNode(this.t, false);
+                        this.root = parent;
+                        parent.children.push(curr);
+                        curr.parent = parent;
+                    }
+
+                    const newSibling = new BTreeNode(this.t, curr.leaf);
+                    newSibling.parent = parent;
+                    
+                    newSibling.keys = curr.keys.splice(medianIndex + 1);
+                    if (!curr.leaf) {
+                        newSibling.children = curr.children.splice(medianIndex + 1);
+                        newSibling.children.forEach(c => c.parent = newSibling);
+                    }
+                    
+                    curr.keys.splice(medianIndex, 1);
+                    
+                    const childIndex = parent.children.indexOf(curr);
+                    parent.keys.splice(childIndex, 0, medianKey);
+                    parent.children.splice(childIndex + 1, 0, newSibling);
+                    
+                    await this.draw();
+                    
+                    curr = parent;
+                }
+            }
+            
+            async delete(key) {
+                if (!this.root) return;
+
+                const nodeInfo = await this._findNodeForKey(key);
+                if (!nodeInfo) {
+                    await highlightNode(this.root.id, 'highlight-full', true);
+                    return;
+                }
+
+                let nodeToDeleteFrom = nodeInfo.node;
+                const keyIndexInNode = nodeInfo.index;
+
+                if (!nodeToDeleteFrom.leaf) {
+                    const successorNode = this._findSuccessorNode(nodeToDeleteFrom.children[keyIndexInNode + 1]);
+                    await highlightNode(successorNode.id, 'highlight-search');
+                    const successorKey = successorNode.keys[0];
+                    nodeToDeleteFrom.keys[keyIndexInNode] = successorKey;
+                    nodeToDeleteFrom = successorNode;
+                    nodeToDeleteFrom.keys.splice(0, 1);
+                } else {
+                    nodeToDeleteFrom.keys.splice(keyIndexInNode, 1);
+                }
+
+                await this.draw();
+                await this.fixupUnderflow(nodeToDeleteFrom);
+                await this.draw();
+            }
+
+            async fixupUnderflow(node) {
+                let curr = node;
+
+                while (curr.parent && curr.keys.length < this.t - 1) {
+                    await highlightNode(curr.id, 'highlight-rebalance');
+                    const parent = curr.parent;
+                    const childIndex = parent.children.indexOf(curr);
+
+                    const leftSibling = childIndex > 0 ? parent.children[childIndex - 1] : null;
+                    const rightSibling = childIndex < parent.children.length - 1 ? parent.children[childIndex + 1] : null;
+
+                    if (rightSibling && rightSibling.keys.length >= this.t) {
+                        await highlightNode(rightSibling.id, 'highlight-rebalance', true);
+                        curr.keys.push(parent.keys[childIndex]);
+                        parent.keys[childIndex] = rightSibling.keys.shift();
+                        if (!rightSibling.leaf) {
+                            const childToMove = rightSibling.children.shift();
+                            childToMove.parent = curr;
+                            curr.children.push(childToMove);
+                        }
+                        return;
+                    }
+                    else if (leftSibling && leftSibling.keys.length >= this.t) {
+                        await highlightNode(leftSibling.id, 'highlight-rebalance', true);
+                        curr.keys.unshift(parent.keys[childIndex - 1]);
+                        parent.keys[childIndex - 1] = leftSibling.keys.pop();
+                        if (!leftSibling.leaf) {
+                            const childToMove = leftSibling.children.pop();
+                            childToMove.parent = curr;
+                            curr.children.unshift(childToMove);
+                        }
+                        return;
+                    }
+                    else {
+                        if (leftSibling) {
+                            await highlightNode(leftSibling.id, 'highlight-rebalance', true);
+                            const separatorKey = parent.keys.splice(childIndex - 1, 1)[0];
+                            leftSibling.keys.push(separatorKey, ...curr.keys);
+                            leftSibling.children.push(...curr.children);
+                            curr.children.forEach(c => c.parent = leftSibling);
+                            parent.children.splice(childIndex, 1);
+                            curr = parent;
+                        } else {
+                            await highlightNode(rightSibling.id, 'highlight-rebalance', true);
+                            const separatorKey = parent.keys.splice(childIndex, 1)[0];
+                            curr.keys.push(separatorKey, ...rightSibling.keys);
+                            curr.children.push(...rightSibling.children);
+                            rightSibling.children.forEach(c => c.parent = curr);
+                            parent.children.splice(childIndex + 1, 1);
+                            curr = parent;
+                        }
+                    }
+                }
+
+                if (this.root.keys.length === 0 && this.root.children.length > 0) {
+                    this.root = this.root.children[0];
+                    this.root.parent = null;
+                }
+            }
+
+            async _findNodeForKey(key) {
+                let node = this.root;
+                while (node) {
+                    await highlightNode(node.id, 'highlight-search');
+                    let i = 0;
+                    while (i < node.keys.length && key > node.keys[i]) {
+                        i++;
+                    }
+                    if (i < node.keys.length && node.keys[i] === key) {
+                        await highlightNode(node.id, 'highlight-found');
+                        d3.select(`#${node.id}`).selectAll('rect.key-box')
+                            .filter((d, index) => index === i)
+                            .classed('highlight-key-found', true);
+                        await step();
+                        return { node, index: i };
+                    }
+                    if (node.leaf) {
+                        return null;
+                    }
+                    node = node.children[i];
+                }
+                return null;
+            }
+
+            _findSuccessorNode(node) {
+                let curr = node;
+                while (!curr.leaf) {
+                    curr = curr.children[0];
+                }
+                return curr;
+            }
+            
+            async draw() {
+                await step();
+                if (!this.root) {
+                    d3.select("#b-tree-svg").selectAll("*").remove();
+                    return;
+                }
+
+                const svg = d3.select("#b-tree-svg");
+                const svgWidth = svg.node().getBoundingClientRect().width;
+                const svgHeight = svg.node().getBoundingClientRect().height;
+                const nodeWidth = 30;
+                const nodeHeight = 24;
+
+                const setParents = (node, p) => {
+                    node.parent = p;
+                    if (node.children) {
+                        node.children.forEach(c => setParents(c, node));
+                    }
+                };
+                setParents(this.root, null);
+
+                const hierarchy = d3.hierarchy(this.root, d => d.children.length > 0 ? d.children : null);
+                const treeLayout = d3.tree().nodeSize([nodeWidth * (this.m - 1) * 1.5, nodeHeight * 4]);
+                const treeData = treeLayout(hierarchy);
+
+                const g = svg.selectAll("g.main-group").data([null]);
+                const gEnter = g.enter().append("g").attr("class", "main-group");
+                gEnter.append("g").attr("class", "links");
+                gEnter.append("g").attr("class", "nodes");
+                
+                const mainGroup = svg.select("g.main-group");
+
+                // --- IMPROVED DYNAMIC SCALING LOGIC ---
+                const descendants = treeData.descendants();
+                if (descendants.length > 0) {
+                    const xCoords = descendants.map(d => d.x);
+                    const yCoords = descendants.map(d => d.y);
+                    const xMin = d3.min(xCoords);
+                    const xMax = d3.max(xCoords);
+                    const yMin = d3.min(yCoords);
+                    const yMax = d3.max(yCoords);
+
+                    const treeWidth = xMax - xMin + (nodeWidth * (this.m - 1));
+                    const treeHeight = yMax - yMin + nodeHeight;
+
+                    const scaleX = svgWidth / treeWidth;
+                    const scaleY = svgHeight / treeHeight;
+                    
+                    // Calculate the ideal scale to fit, but don't go over 1.0 (the "perfect" size)
+                    const dynamicScale = Math.min(scaleX, scaleY) * 0.9; // 0.9 for padding
+                    const scale = Math.min(1.0, dynamicScale); 
+
+                    const tx = (svgWidth - treeWidth * scale) / 2 - xMin * scale + (nodeWidth * (this.m - 1) * scale / 2) ;
+                    const ty = (svgHeight - treeHeight * scale) / 2 - yMin * scale + (nodeHeight * scale / 2);
+
+                    mainGroup.transition().duration(animationSpeed)
+                        .attr('transform', `translate(${tx}, ${ty}) scale(${scale})`);
+                }
+
+
+                const links = mainGroup.select("g.links")
+                    .selectAll("path.link")
+                    .data(treeData.links(), d => d.target.data.id);
+
+                links.exit().transition().duration(animationSpeed).attr("d", d => {
+                    const o = {x: d.source.x, y: d.source.y};
+                    return d3.linkVertical()({source: o, target: o});
+                }).remove();
+
+                links.enter().append("path")
+                    .attr("class", "link")
+                    .attr("d", d => {
+                        const o = {x: d.source.x, y: d.source.y};
+                        return d3.linkVertical()({source: o, target: o});
+                    })
+                    .merge(links)
+                    .transition().duration(animationSpeed)
+                    .attr("d", d3.linkVertical().x(d => d.x).y(d => d.y));
+
+                const nodes = mainGroup.select("g.nodes")
+                    .selectAll("g.node")
+                    .data(treeData.descendants(), d => d.data.id);
+
+                nodes.exit().transition().duration(animationSpeed).attr("transform", d => `translate(${d.x}, ${d.y - 50}) scale(0)`).remove();
+
+                const nodeEnter = nodes.enter().append("g")
+                    .attr("class", "node")
+                    .attr("id", d => d.data.id)
+                    .attr("transform", d => `translate(${d.parent ? d.parent.x : d.x}, ${d.parent ? d.parent.y : 0}) scale(0.1)`);
+                
+                nodeEnter.merge(nodes)
+                    .transition().duration(animationSpeed)
+                    .attr("transform", d => `translate(${d.x}, ${d.y})`);
+                
+                const allNodes = nodeEnter.merge(nodes);
+
+                allNodes.each(function(d) {
+                    const n = d3.select(this);
+                    const keyCount = d.data.keys.length;
+                    const totalWidth = keyCount * nodeWidth;
+
+                    const keyRects = n.selectAll("rect.key-box").data(d.data.keys);
+                    keyRects.exit().remove();
+                    keyRects.enter().append("rect")
+                        .attr("class", "key-box")
+                        .attr("height", nodeHeight)
+                        .merge(keyRects)
+                        .transition().duration(animationSpeed)
+                        .attr("width", nodeWidth)
+                        .attr("x", (k, i) => i * nodeWidth - totalWidth / 2);
+
+                    const keyTexts = n.selectAll("text.node-text").data(d.data.keys);
+                    keyTexts.exit().remove();
+                    keyTexts.enter().append("text")
+                        .attr("class", "node-text")
+                        .attr("dy", "1.3em")
+                        .attr("text-anchor", "middle")
+                        .merge(keyTexts)
+                        .transition().duration(animationSpeed)
+                        .attr("x", (k, i) => i * nodeWidth - totalWidth / 2 + nodeWidth / 2)
+                        .text(k => k);
+                });
+            }
+        }
+        
+        // --- UI & CONTROL LOGIC ---
+        const orderInput = document.getElementById('b-order');
+        const createBtn = document.getElementById('create-btn');
+        const valueInput = document.getElementById('value-input');
+        const insertBtn = document.getElementById('insert-btn');
+        const deleteBtn = document.getElementById('delete-btn');
+        const findBtn = document.getElementById('find-btn');
+        const playPauseBtn = document.getElementById('play-pause-btn');
+        const speedSlider = document.getElementById('speed-slider');
+
+        function sleep(ms) {
+            return new Promise(resolve => setTimeout(resolve, ms));
+        }
+
+        function step() {
+            return new Promise(async (resolve) => {
+                await sleep(animationSpeed);
+                if (isPaused) {
+                    await new Promise(r => resolveStep = r);
+                }
+                resolve();
+            });
+        }
+
+        async function highlightNode(nodeId, className, autoRemove = false) {
+            await step();
+            const node = d3.select(`#${nodeId}`);
+            if (node.empty()) return;
+            node.selectAll('.key-box').classed(className, true);
+            
+            if (autoRemove) {
+                await step();
+                node.selectAll('.key-box').classed(className, false);
+            }
+        }
+        
+        function clearHighlights() {
+            d3.selectAll('.key-box').classed('highlight-search highlight-found highlight-full highlight-rebalance highlight-key-found', false);
+        }
+
+        function setControlsDisabled(disabled) {
+            [orderInput, createBtn, valueInput, insertBtn, deleteBtn, findBtn].forEach(el => el.disabled = disabled);
+        }
+        
+        function setTreeControlsDisabled(disabled) {
+            [insertBtn, deleteBtn, findBtn].forEach(el => el.disabled = disabled);
+        }
+
+        createBtn.addEventListener('click', () => {
+            const order = parseInt(orderInput.value);
+            if (isNaN(order) || order < 3) {
+                alert("Order must be an integer >= 3.");
+                return;
+            }
+            bTree = new BTree(order);
+            bTree.draw();
+            setTreeControlsDisabled(false);
+        });
+
+        insertBtn.addEventListener('click', async () => {
+            const value = parseInt(valueInput.value);
+            if (isNaN(value)) { alert("Please enter a valid number to insert."); return; }
+            setControlsDisabled(true);
+            clearHighlights();
+            await bTree.insert(value);
+            setControlsDisabled(false);
+            valueInput.value = '';
+        });
+
+        deleteBtn.addEventListener('click', async () => {
+            const value = parseInt(valueInput.value);
+            if (isNaN(value)) { alert("Please enter a valid number to delete."); return; }
+            setControlsDisabled(true);
+            clearHighlights();
+            await bTree.delete(value);
+            setControlsDisabled(false);
+            valueInput.value = '';
+        });
+
+        findBtn.addEventListener('click', async () => {
+            const value = parseInt(valueInput.value);
+            if (isNaN(value)) { alert("Please enter a valid number to find."); return; }
+            setControlsDisabled(true);
+            clearHighlights();
+            await bTree.search(value);
+            setControlsDisabled(false);
+            valueInput.value = '';
+        });
+        
+        playPauseBtn.addEventListener('click', () => {
+            isPaused = !isPaused;
+            playPauseBtn.textContent = isPaused ? 'Play' : 'Pause';
+            if (!isPaused && resolveStep) {
+                resolveStep();
+                resolveStep = null;
+            }
+        });
+
+        speedSlider.addEventListener('input', (e) => {
+            const maxSpeed = 2000;
+            const minSpeed = 50;
+            animationSpeed = maxSpeed - (e.target.value / 100) * (maxSpeed - minSpeed);
+        });
+
+        // Initial state
+        setTreeControlsDisabled(true);
+
+    </script>
+</body>
+</html>
